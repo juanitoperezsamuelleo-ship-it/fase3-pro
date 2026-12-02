@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { LEVELS } from "./lib/calc.js";
 
 /* ───────── Iconos (trazo 2 px) ───────── */
@@ -10,6 +11,11 @@ const P = {
   dots: "M5 12h.01M12 12h.01M19 12h.01",
   back: "M15 18l-6-6 6-6",
   close: "M18 6 6 18M6 6l12 12",
+  download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  share: "M12 3v12M8 7l4-4 4 4M6 11H5v10h14V11h-1",
+  expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  chevL: "M15 6l-6 6 6 6",
+  chevR: "M9 6l6 6-6 6",
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3",
   camera: "M3 8h4l2-3h6l2 3h4v12H3zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
   check: "M5 12l5 5L20 7",
@@ -526,3 +532,142 @@ export const Chispa = React.forwardRef(function Chispa({ mood = "ok", size = 44,
     </span>
   );
 });
+
+
+/* ───────── Visor de fotos a pantalla completa (ver completa, zoom, descargar) ───────── */
+const slug = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\w.-]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 60);
+async function toBlob(url) {
+  if (url.startsWith("data:")) {
+    const [head, b64] = url.split(",");
+    const mime = (head.match(/data:([^;]+)/) || [])[1] || "image/jpeg";
+    const bin = atob(b64); const a = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+    return new Blob([a], { type: mime });
+  }
+  return (await fetch(url)).blob();
+}
+export function photoFileName(name, label, date, mime) {
+  const ext = /png/.test(mime) ? "png" : /webp/.test(mime) ? "webp" : "jpg";
+  const d = date ? String(typeof date === "string" ? date : new Date(date).toISOString()).slice(0, 10) : "";
+  return [slug(name) || "foto", slug(label), d].filter(Boolean).join("_") + "." + ext;
+}
+export async function downloadPhoto(url, fileName) {
+  const blob = await toBlob(url);
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = href; a.download = fileName; a.rel = "noopener";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 4000);
+}
+
+/* items: [{ id?, url?, label? }] — id se resuelve con store.getPhoto */
+export function PhotoViewer({ items, start = 0, store, name, date, onClose, actions }) {
+  const [k, setK] = useState(start);
+  const [urls, setUrls] = useState({});
+  const [z, setZ] = useState({ s: 1, x: 0, y: 0 });
+  const [dx, setDx] = useState(0);
+  const [busy, setBusy] = useState("");
+  const toast = useToast();
+  const g = useRef({ pts: new Map(), last: 0, base: null, drag: null });
+  const n = items.length;
+  const cur = items[k] || {};
+  const url = cur.url || urls[k];
+  const canShare = typeof navigator !== "undefined" && !!navigator.share && !!navigator.canShare;
+
+  useEffect(() => {
+    let on = true;
+    items.forEach((it, i) => { if (!it.url && it.id && store) store.getPhoto(it.id).then((u) => on && u && setUrls((m) => ({ ...m, [i]: u }))); });
+    return () => { on = false; };
+  }, [items]); // eslint-disable-line
+  const go = useCallback((d) => { setZ({ s: 1, x: 0, y: 0 }); setK((v) => Math.max(0, Math.min(n - 1, v + d))); }, [n]);
+  useEffect(() => {
+    const kd = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+      else if (e.key === "ArrowRight") go(1); else if (e.key === "ArrowLeft") go(-1);
+    };
+    window.addEventListener("keydown", kd, true);
+    return () => window.removeEventListener("keydown", kd, true);
+  }, [go, onClose]);
+
+  const fname = () => photoFileName(name, cur.label || (n > 1 ? "foto" + (k + 1) : ""), date, (url || "").slice(5, 20));
+  const doDownload = async () => {
+    if (!url) return;
+    setBusy("dl");
+    try { await downloadPhoto(url, fname()); toast("Foto descargada", "ok"); } catch (e) { toast("No se pudo descargar: " + e.message, "bad"); }
+    setBusy("");
+  };
+  const doShare = async () => {
+    if (!url) return;
+    setBusy("sh");
+    try {
+      const blob = await toBlob(url);
+      const file = new File([blob], fname(), { type: blob.type || "image/jpeg" });
+      if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: [name, cur.label].filter(Boolean).join(" · ") });
+      else await downloadPhoto(url, fname());
+    } catch (e) { if (e.name !== "AbortError") toast("No se pudo compartir: " + e.message, "bad"); }
+    setBusy("");
+  };
+
+  /* gestos: arrastrar para pasar, pellizcar o doble toque para zoom, arrastrar con zoom para mover */
+  const clampZ = (o) => { const s = Math.max(1, Math.min(5, o.s)); if (s === 1) return { s: 1, x: 0, y: 0 }; const lim = (s - 1) * 220; return { s, x: Math.max(-lim, Math.min(lim, o.x)), y: Math.max(-lim, Math.min(lim, o.y)) }; };
+  const down = (e) => {
+    e.currentTarget.setPointerCapture && e.currentTarget.setPointerCapture(e.pointerId);
+    const G = g.current; G.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (G.pts.size === 2) { const [a, b] = [...G.pts.values()]; G.base = { d: Math.hypot(a.x - b.x, a.y - b.y), s: z.s }; G.drag = null; }
+    else { G.drag = { x: e.clientX, y: e.clientY, zx: z.x, zy: z.y, t: Date.now(), moved: false }; }
+  };
+  const move = (e) => {
+    const G = g.current; if (!G.pts.has(e.pointerId)) return;
+    G.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (G.pts.size === 2 && G.base) { const [a, b] = [...G.pts.values()]; setZ((o) => clampZ({ ...o, s: G.base.s * Math.hypot(a.x - b.x, a.y - b.y) / (G.base.d || 1) })); return; }
+    const D = G.drag; if (!D) return;
+    const mx = e.clientX - D.x, my = e.clientY - D.y;
+    if (Math.abs(mx) + Math.abs(my) > 6) D.moved = true;
+    if (z.s > 1) setZ((o) => clampZ({ ...o, x: D.zx + mx, y: D.zy + my }));
+    else if (n > 1) setDx(mx);
+    else if (my > 0) setDx(0), (D.pull = my);
+  };
+  const up = (e) => {
+    const G = g.current; G.pts.delete(e.pointerId);
+    if (G.pts.size < 2) G.base = null;
+    const D = G.drag; if (!D || G.pts.size) return;
+    G.drag = null;
+    if (z.s === 1 && n > 1 && Math.abs(dx) > 60) go(dx < 0 ? 1 : -1);
+    setDx(0);
+    if (!D.moved && Date.now() - D.t < 300) {
+      const now = Date.now();
+      if (now - G.last < 300) { setZ((o) => (o.s > 1 ? { s: 1, x: 0, y: 0 } : { s: 2.5, x: 0, y: 0 })); G.last = 0; }
+      else G.last = now;
+    }
+  };
+  const wheel = (e) => setZ((o) => clampZ({ ...o, s: o.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15) }));
+
+  const host = (typeof document !== "undefined" && document.querySelector(".app")) || document.body;
+  return createPortal(
+    <div className="pv" role="dialog" aria-modal="true" aria-label="Foto a pantalla completa">
+      <div className="pv-top">
+        <div className="pv-ttl">
+          <b className="ellipsis">{cur.label || name || "Foto"}</b>
+          <span>{[cur.label && name, n > 1 ? `${k + 1} de ${n}` : ""].filter(Boolean).join(" · ")}</span>
+        </div>
+        <button className="pv-btn press" onClick={onClose} aria-label="Cerrar foto"><Icon n="close" size={20} /></button>
+      </div>
+      <div className="pv-stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={wheel}>
+        {url
+          ? <img key={k} src={url} alt={cur.label || "Foto"} draggable={false} className="pv-img"
+              style={{ transform: `translate(${z.x + dx}px, ${z.y}px) scale(${z.s})`, transition: g.current.drag || g.current.base ? "none" : "transform .25s var(--out)" }} />
+          : <span className="pv-load">Cargando foto…</span>}
+        {n > 1 && k > 0 && <button className="pv-btn pv-nav l press" onClick={() => go(-1)} aria-label="Foto anterior"><Icon n="chevL" size={22} /></button>}
+        {n > 1 && k < n - 1 && <button className="pv-btn pv-nav r press" onClick={() => go(1)} aria-label="Foto siguiente"><Icon n="chevR" size={22} /></button>}
+      </div>
+      {n > 1 && <div className="pv-dots">{items.map((_, i) => <i key={i} className={i === k ? "on" : ""} />)}</div>}
+      <div className="pv-bar">
+        <button className="pv-act press" onClick={doDownload} disabled={!url || !!busy}><Icon n="download" size={19} />{busy === "dl" ? "Descargando…" : "Descargar"}</button>
+        {canShare && <button className="pv-act press" onClick={doShare} disabled={!url || !!busy}><Icon n="share" size={19} />{busy === "sh" ? "Abriendo…" : "Guardar / compartir"}</button>}
+        {actions && url && actions(cur, url, k)}
+      </div>
+      <p className="pv-hint">{z.s > 1 ? "Arrastra para mover · doble toque para alejar" : n > 1 ? "Desliza para ver la otra foto · doble toque o pellizca para acercar" : "Doble toque o pellizca para acercar"}</p>
+    </div>,
+    host
+  );
+}

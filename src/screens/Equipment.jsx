@@ -3,7 +3,7 @@ import { LEVELS, fmt, relDays, sanitizeDecimal } from "../lib/calc.js";
 import { TYPES, TYPE_ORDER } from "../lib/templates.js";
 import { compressImage } from "../lib/image.js";
 import { diagnoseItem, hasGemini, readNameplate } from "../lib/ai.js";
-import { Icon, Pill, Sheet, useToast, Header, Field, Empty, FilterBar, applyFilter, ShowMore } from "../ui.jsx";
+import { Icon, Pill, Sheet, useToast, Header, Field, Empty, FilterBar, applyFilter, ShowMore, PhotoViewer } from "../ui.jsx";
 
 function EqForm({ ctx, initial, onClose }) {
   const { store, data } = ctx;
@@ -119,10 +119,20 @@ function EqThumb({ id, store }) {
   return <span style={{ width: 40, height: 40, borderRadius: 12, overflow: "hidden", background: "var(--s2)", flexShrink: 0 }}>{url && <img src={url} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />}</span>;
 }
 
-function EqPhoto({ id, store }) {
+function EqPhoto({ id, store, name }) {
   const [url, setUrl] = useState(null);
+  const [open, setOpen] = useState(false);
   React.useEffect(() => { let on = true; store.getPhoto(id).then((u) => on && setUrl(u)); return () => { on = false; }; }, [id]); // eslint-disable-line
-  return url ? <img src={url} alt="Foto del equipo" className="fade" style={{ width: "100%", maxHeight: 220, objectFit: "cover", borderRadius: 16 }} /> : null;
+  if (!url) return null;
+  return (
+    <>
+      <button className="photo-full press fade" onClick={() => setOpen(true)} aria-label="Ver foto del equipo completa">
+        <img src={url} alt="Foto del equipo" />
+        <span className="pf-badge"><Icon n="expand" size={13} /> Ver completa</span>
+      </button>
+      {open && <PhotoViewer items={[{ url, label: "Foto del equipo" }]} name={name} onClose={() => setOpen(false)} />}
+    </>
+  );
 }
 
 export default function Equipment({ ctx }) {
@@ -192,7 +202,7 @@ export default function Equipment({ ctx }) {
               </div>
               <Pill level={it.level} />
             </div>
-            {it.eq.photoId && <EqPhoto id={it.eq.photoId} store={store} />}
+            {it.eq.photoId && <EqPhoto id={it.eq.photoId} store={store} name={it.eq.name.split(" · ")[0]} />}
             {it.T.plate.some((p) => (it.eq.plate || {})[p.k]) && (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(90px,1fr))", gap: 6 }}>
                 {it.T.plate.filter((p) => (it.eq.plate || {})[p.k]).map((p) => (

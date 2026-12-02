@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { LEVELS, fmt, fmtDate, fmtShort, relDays, num } from "../lib/calc.js";
 import { evaluate } from "../lib/templates.js";
 import { diagnoseItem } from "../lib/ai.js";
-import { Icon, Pill, Sheet, Tabs, useToast, Header, LineChart, Empty, CountUp, FilterBar, applyFilter, ShowMore, Chispa } from "../ui.jsx";
+import { Icon, Pill, Sheet, Tabs, useToast, Header, LineChart, Empty, CountUp, FilterBar, applyFilter, ShowMore, Chispa, PhotoViewer } from "../ui.jsx";
 import { EqRow } from "./Home.jsx";
 import { sortByRisk } from "../lib/analysis.js";
 
@@ -24,10 +24,19 @@ const Legend = ({ items }) => (
   </div>
 );
 
-function Photo({ id, store, onOpen }) {
+const photoLabel = (id, k, store) => (/^t:/.test(id) ? "Termografía" : /^e:/.test(id) ? "Equipo" : (store.photoLabels || [])[k] || "Foto " + (k + 1));
+function Photo({ id, store, onOpen, label }) {
   const [url, setUrl] = useState(null);
   useEffect(() => { let on = true; store.getPhoto(id).then((u) => on && setUrl(u)); return () => { on = false; }; }, [id]); // eslint-disable-line
-  return <button className="thumb press" onClick={() => url && onOpen(url)} aria-label="Ver foto">{url ? <img src={url} alt="" className="fade" /> : null}</button>;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 3, alignItems: "center" }}>
+      <button className="thumb press" style={{ width: 96, height: 96 }} onClick={() => url && onOpen()} aria-label={"Ver foto completa" + (label ? " de " + label : "")}>
+        {url ? <img src={url} alt="" className="fade" /> : null}
+        <span className="pf-zoom"><Icon n="expand" size={12} /></span>
+      </button>
+      {label && <span className="muted" style={{ fontSize: 10, fontWeight: 600 }}>{label}</span>}
+    </div>
+  );
 }
 
 function Detail({ ctx, r, it, onClose }) {
@@ -36,6 +45,7 @@ function Detail({ ctx, r, it, onClose }) {
   const [confirm, setConfirm] = useState(false);
   const [big, setBig] = useState(null);
   const ev = evaluate(it.eq.type, r.values || {}, th, it.eq.plate || {});
+  const photoItems = (r.photoIds || []).map((id, k) => ({ id, label: photoLabel(id, k, store) }));
   const canEdit = isAdmin || (!ctx.readOnly && r.userId === session.uid);
   const del = async () => {
     try {
@@ -81,9 +91,12 @@ function Detail({ ctx, r, it, onClose }) {
       })}
       {r.notes && <div className="card" style={{ background: "var(--s2)", fontSize: 14 }}><span className="muted" style={{ fontSize: 11, display: "block" }}>NOTAS</span>{r.notes}</div>}
       {(r.photoIds || []).length > 0 && (
-        <div className="row" style={{ gap: 8, overflowX: "auto" }}>{r.photoIds.map((p) => <Photo key={p} id={p} store={store} onOpen={setBig} />)}</div>
+        <div>
+          <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>FOTOS · toca para verlas completas y descargarlas</div>
+          <div className="row" style={{ gap: 10, overflowX: "auto", alignItems: "flex-start" }}>{photoItems.map((p, k) => <Photo key={p.id} id={p.id} label={p.label} store={store} onOpen={() => setBig(k)} />)}</div>
+        </div>
       )}
-      {big && <button onClick={() => setBig(null)} style={{ border: 0, padding: 0, background: "#000", borderRadius: 16 }} aria-label="Cerrar foto"><img src={big} alt="" className="fade" style={{ width: "100%", maxHeight: 420, objectFit: "contain", display: "block" }} /></button>}
+      {big !== null && <PhotoViewer items={photoItems} start={big} store={store} name={it.eq.name.split(" · ")[0]} date={r.date} onClose={() => setBig(null)} />}
       {canEdit && (
         <div className="row" style={{ gap: 8 }}>
           <button className="btn sec press" style={{ flex: 1, height: 44 }} onClick={() => go("read", { editId: r.id })}><Icon n="edit" size={17} /> Editar</button>

@@ -3,7 +3,7 @@ import { LEVELS, sanitizeDecimal, localISO, relDays, num } from "../lib/calc.js"
 import { TYPES, TYPE_ORDER, evaluate, requiredDone } from "../lib/templates.js";
 import { compressImage } from "../lib/image.js";
 import { reviewReading, aiReview, analyzePhoto, hasGemini } from "../lib/ai.js";
-import { Icon, Pill, Sheet, useToast, Header, Empty, FilterBar, applyFilter, ShowMore } from "../ui.jsx";
+import { Icon, Pill, Sheet, useToast, Header, Empty, FilterBar, applyFilter, ShowMore, PhotoViewer } from "../ui.jsx";
 
 // Con la base de la app inicial solo se muestran los puntos que ella guarda.
 function limitTemplate(T, fields) {
@@ -80,6 +80,7 @@ export default function Reading({ ctx }) {
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState(null);
   const [photoAI, setPhotoAI] = useState(null);
+  const [view, setView] = useState(null);
   const fileRef = useRef();
   const blockRef = useRef();
 
@@ -247,13 +248,18 @@ export default function Reading({ ctx }) {
           )}
           {photos.map((p, k) => (
             <div key={p.id || k} style={{ display: "flex", flexDirection: "column", gap: 3, alignItems: "center" }}>
-              <PhotoThumb p={p} store={store} onRemove={() => setPhotos(photos.filter((x) => x !== p))} onAI={hasGemini() ? () => runPhotoAI(p) : null} />
+              <PhotoThumb p={p} store={store} onRemove={() => setPhotos(photos.filter((x) => x !== p))} onOpen={() => setView(k)} />
               {store.photoLabels && <span className="muted" style={{ fontSize: 10, fontWeight: 600 }}>{store.photoLabels[k]}</span>}
             </div>
           ))}
         </div>
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => addPhotos(e.target.files)} />
-        {photos.length > 0 && hasGemini() && <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>Toca una foto para que la IA la analice.</p>}
+        {photos.length > 0 && <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>Toca una foto para verla completa{hasGemini() ? ", descargarla o analizarla con IA." : " y descargarla."}</p>}
+        {view !== null && photos[view] && (
+          <PhotoViewer store={store} start={view} name={it.eq.name.split(" · ")[0]} date={date || new Date().toISOString()} onClose={() => setView(null)}
+            items={photos.map((p, k) => ({ id: p.dataUrl ? undefined : p.id, url: p.dataUrl, label: /^t:/.test(p.id || "") ? "Termografía" : /^e:/.test(p.id || "") ? "Equipo" : store.photoLabels ? store.photoLabels[k] : photos.length > 1 ? "Foto " + (k + 1) : "Foto" }))}
+            actions={hasGemini() ? (_c, _u, k) => <button className="pv-act press" onClick={() => { const p = photos[k]; setView(null); runPhotoAI(p); }}><Icon n="spark" size={19} />Analizar con IA</button> : null} />
+        )}
       </section>
 
       <label className="field in"><span>Notas</span><textarea className="textarea" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Hallazgos, condición de carga, acciones…" /></label>
@@ -297,13 +303,14 @@ export default function Reading({ ctx }) {
   );
 }
 
-function PhotoThumb({ p, store, onRemove, onAI }) {
+function PhotoThumb({ p, store, onRemove, onOpen }) {
   const [url, setUrl] = useState(p.dataUrl || null);
   React.useEffect(() => { if (!url && p.id) store.getPhoto(p.id).then(setUrl); }, [p.id]); // eslint-disable-line
   return (
     <div className="thumb fade">
-      <button onClick={onAI || undefined} style={{ border: 0, padding: 0, width: "100%", height: "100%", background: "none" }} aria-label={onAI ? "Analizar foto con IA" : "Foto"}>
+      <button onClick={onOpen} style={{ border: 0, padding: 0, width: "100%", height: "100%", background: "none" }} aria-label="Ver foto completa">
         {url ? <img src={url} alt="" /> : null}
+        <span className="pf-zoom"><Icon n="expand" size={12} /></span>
       </button>
       <button className="x" onClick={onRemove} aria-label="Quitar foto"><Icon n="close" size={13} /></button>
     </div>
